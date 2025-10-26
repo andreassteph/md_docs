@@ -8,6 +8,8 @@ from src.md_docs import DocumentationManager, DocMetaType
 class CustomDocMetaType(DocMetaType):
     """Custom metadata model for documents"""
     doc_type: str = "tutorial"
+    author: str = "unknown"
+
 
 
 @pytest.fixture
@@ -47,10 +49,10 @@ This is a sample tutorial document.
         "doc_type": "tutorial"
     }
     
-    doc_manager.add_document(name="sample_tutorial", meta=meta, content=content)
-    
-    assert "sample_tutorial" in doc_manager.documents
-    assert doc_manager.documents["sample_tutorial"] is not None
+    doc_manager.add_document(filename="sample_tutorial", meta=meta, content=content)
+
+    assert Path("sample_tutorial.md") in doc_manager.documents
+    assert doc_manager["sample_tutorial.md"] is not None
 
 
 def test_get_document_by_indexer(doc_manager):
@@ -67,31 +69,31 @@ This is a sample tutorial document.
         "doc_type": "tutorial"
     }
     
-    doc_manager.add_document(name="sample_tutorial", meta=meta, content=content)
+    doc_manager.add_document(filename="sample_tutorial", meta=meta, content=content)
     doc = doc_manager["sample_tutorial"]
     
     assert doc is not None
-    assert doc.title == "Sample Tutorial"
+    assert doc.name == "sample_tutorial"
 
 
-def test_document_title_property(doc_manager):
-    """Test accessing document title property"""
+def test_document_author_property(doc_manager):
+    """Test accessing document author property"""
     content = """
 # Sample Tutorial
 
 This is a sample tutorial document.
 """
     meta = {
-        "title": "Sample Tutorial",
+        "name": "Sample Tutorial",
         "author": "John Doe",
         "created_date": "2024-06-01",
         "doc_type": "tutorial"
     }
     
-    doc_manager.add_document(name="sample_tutorial", meta=meta, content=content)
+    doc_manager.add_document(filename="sample_tutorial", meta=meta, content=content)
     doc = doc_manager["sample_tutorial"]
-    
-    assert doc.title == "Sample Tutorial"
+
+    assert doc.meta.author == "John Doe"
 
 
 def test_document_content_property(doc_manager):
@@ -108,7 +110,7 @@ This is a sample tutorial document.
         "doc_type": "tutorial"
     }
     
-    doc_manager.add_document(name="sample_tutorial", meta=meta, content=content)
+    doc_manager.add_document(filename="sample_tutorial", meta=meta, content=content)
     doc = doc_manager["sample_tutorial"]
     
     # Content should be accessible
@@ -131,10 +133,10 @@ def test_iterate_over_documents(doc_manager):
         "author": "Author 2",
         "doc_type": "tutorial"
     }
-    
-    doc_manager.add_document(name="tutorial_1", meta=meta1, content=content1)
-    doc_manager.add_document(name="tutorial_2", meta=meta2, content=content2)
-    
+
+    doc_manager.add_document(filename="tutorial_1", meta=meta1, content=content1)
+    doc_manager.add_document(filename="tutorial_2", meta=meta2, content=content2)
+
     doc_count = 0
     for doc in doc_manager:
         assert doc.meta is not None
@@ -159,7 +161,7 @@ This is a sample tutorial document.
         "doc_type": "tutorial"
     }
     
-    doc_manager.add_document(name="sample_tutorial", meta=meta, content=content)
+    doc_manager.add_document(filename="sample_tutorial", meta=meta, content=content)
     doc = doc_manager["sample_tutorial"]
     
     assert type(doc.meta) == CustomDocMetaType
@@ -181,7 +183,7 @@ This is a sample tutorial document.
         "doc_type": "tutorial"
     }
     
-    doc_manager.add_document(name="sample_tutorial", meta=meta, content=content)
+    doc_manager.add_document(filename="sample_tutorial", meta=meta, content=content)
     doc = doc_manager["sample_tutorial"]
     
     # Save the document
@@ -200,30 +202,13 @@ This is a sample tutorial document.
     assert 'tutorial' in file_content
 
 
-def test_list_documents(doc_manager):
-    """Test listing all document names"""
-    content1 = "# Tutorial 1"
-    content2 = "# Tutorial 2"
-    
-    meta1 = {"title": "Tutorial 1", "doc_type": "tutorial"}
-    meta2 = {"title": "Tutorial 2", "doc_type": "tutorial"}
-    
-    doc_manager.add_document(name="tutorial_1", meta=meta1, content=content1)
-    doc_manager.add_document(name="tutorial_2", meta=meta2, content=content2)
-    
-    doc_list = doc_manager.list_documents()
-    
-    assert len(doc_list) == 2
-    assert "tutorial_1" in doc_list
-    assert "tutorial_2" in doc_list
-
 
 def test_lazy_loading_content(doc_manager):
     """Test that content is not loaded until accessed"""
     content = "# Test Content\nThis is test content."
     meta = {"title": "Test Doc", "doc_type": "tutorial"}
     
-    doc_manager.add_document(name="test_doc", meta=meta, content=content)
+    doc_manager.add_document(filename="test_doc", meta=meta, content=content)
     
     # Create a new manager to load from disk
     doc_manager2 = DocumentationManager(document_path=doc_manager.document_path, meta_type=CustomDocMetaType)
@@ -255,7 +240,7 @@ def test_custom_metadata_type(temp_dir):
         "difficulty": "intermediate"
     }
     
-    doc_manager.add_document(name="test_guide", meta=meta, content=content)
+    doc_manager.add_document(filename="test_guide", meta=meta, content=content)
     doc = doc_manager["test_guide"]
     
     assert doc.meta.difficulty == "intermediate"

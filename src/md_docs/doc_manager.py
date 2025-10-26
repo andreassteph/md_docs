@@ -1,36 +1,42 @@
 from pathlib import Path
 import datetime
+import random
 from pydantic import BaseModel
 import yaml
 import inspect
+import random
+import string
+
+
 
 class DocMetaType(BaseModel):
     """Metadata type for documentation files."""
     name: str
-    title: str = ""
     language:str = 'en'
     changed_date: datetime.datetime = datetime.datetime.now()
     created_date: datetime.datetime = datetime.datetime.now()
 
 
 class Document:    
-    def __init__(self, base_path: Path, name: str, meta: BaseModel = None, meta_type = DocMetaType, content: str = None):
-        self.name = name
-        self.path = base_path / f"{name}.md"
+    def __init__(self, base_path: Path, filename: Path, meta: BaseModel = None, meta_type = DocMetaType, content: str = None):
+        
+        if not isinstance(base_path, Path):
+            base_path = Path(base_path)
+        if not isinstance(filename, Path):
+            filename = Path(filename)
+        
+        self.path = base_path / filename
+        self.filename = filename
+
         if not inspect.isclass(meta_type):
             raise TypeError(f"meta_type must be a class, got {type(meta_type).__name__}")
         self.meta_type = meta_type
 
-
-        self.meta = meta 
+        self.meta = meta
         if not self.meta:
             self.load_metadata()
     
-        if not self.meta:
-            print(f"Metadata not found for {name}, initializing with default metadata.")
-            self.meta = self.meta_type(name=name)
 
-        self.meta.name = name
         self._content = None  # Don't store content in memory by default
         self._content_loaded = False  # Track if we've attempted to load content
         
@@ -45,7 +51,7 @@ class Document:
     def load(self):
         """ Load content and metadata from file """
         if not self.path.exists():
-            raise FileNotFoundError(f"Document {self.name} not found at {self.path}")
+            raise FileNotFoundError(f"Document {self.path} not found")
         
         with open(self.path, 'r', encoding='utf-8') as f:
             content = f.read()
@@ -90,10 +96,11 @@ class Document:
             self.load()
         return self._content
     
-    @property
-    def title(self):
-        """Get title from metadata"""
-        return getattr(self.meta, 'title', self.name)
+    def __getattr__(self, name):
+        """General fallback to get attributes from metadata"""
+        if hasattr(self.meta, name):
+            return getattr(self.meta, name)
+        raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
 
     def _save_with_content(self, content: str):
         """ Internal method to save with specific content """
@@ -165,15 +172,16 @@ class DocumentationManager:
             raise ValueError("meta_data_type must be a subclass of pydantic.BaseModel")
         self.meta_data_type = meta_type
         self.load_documents()
+        self.create_index()
 
     def load_documents(self):
         """Loads all documents from the document path."""
         for file_path in self.document_path.glob(f"*{self.extension}"):
-            name = file_path.stem
-            doc = Document(self.document_path, name, meta_type=self.meta_data_type)
+            filename = file_path.relative_to(self.document_path)
+            doc = Document(self.document_path, filename, meta_type=self.meta_data_type)
             # Only load metadata, not content (lazy loading)
             # doc.load() is not called here
-            self.documents[name] = doc
+            self.documents[filename] = doc
         self.create_index()
 
     def create_index(self):
@@ -181,38 +189,67 @@ class DocumentationManager:
         for each an index is created mapping from value to list of document names"""
         for key in self.add_index:
             self.index[key] = {}
-            for name, doc in self.documents.items():
-                value = doc.meta.get(key)
+            for filename, doc in self.documents.items():
+                value = getattr(doc.meta, key)
                 if value:
                     if value not in self.index[key]:
                         self.index[key][value] = []
-                    self.index[key][value].append(name)
+                    self.index[key][value].append(filename)
 
     def update_index(self, document: Document):
         """Update index for a single document."""
         for key in self.add_index:
-            value = document.meta.get(key)
+            value = getattr(document.meta, key, None)
             if value:
                 if value not in self.index[key]:
                     self.index[key][value] = []
-                if document.name not in self.index[key][value]:
-                    self.index[key][value].append(document.name)
+                if document.filename not in self.index[key][value]:
+                    self.index[key][value].append(document.filename)
 
-    def add_document(self, name: str, meta: BaseModel | dict, content: str):
+    def add_document(self,  meta: BaseModel | dict, content: str, filename: str = None, make_filename_unique: bool = False):
         if isinstance(meta, dict):
             # Add name to meta if not present
             if 'name' not in meta:
-                meta['name'] = name
+                if not filename:
+                    raise ValueError("Either 'name' in meta or filename must be provided to derive document name.")
+                meta['name'] = filename if filename else "Untitled"
             meta = self.meta_data_type(**meta)
+        
+        if not filename:
+            filename = Path(meta.name + self.extension)
+        
+        if not isinstance(filename, Path):
+            filename = Path(filename)
+        #ensure extension
+        if filename.suffix != self.extension:
+            filename = filename.with_suffix(self.extension)
+
+        if make_filename_unique:
+            random.seed(datetime.datetime.now().timestamp())
+            def random_string():
+                return ''.join(random.choices(string.ascii_lowercase + string.digits, k=6))
+            original_stem = filename.stem
+            
+            filename = Path(f"{original_stem}_{random_string()}{self.extension}")
+            while (self.document_path / filename).exists():
+                filename = Path(f"{original_stem}_{random_string()}{self.extension}")
+                
+
         if not isinstance(meta, self.meta_data_type):
             raise ValueError("meta must be an instance of the specified meta_data_type")
     
         # Create document and save it
-        doc = Document(self.document_path, name, meta, content=content, meta_type=self.meta_data_type)
-        self.documents[name] = doc
+        doc = Document(self.document_path, filename, meta, content=content, meta_type=self.meta_data_type)
+        self.documents[filename] = doc
         self.update_index(doc)
         return doc
 
+    def documents_by_index(self, index_name: str, index_value):
+        """Get documents by index value."""
+        if not index_name in self.index:
+            raise ValueError(f"Index '{index_name}' not found.")
+        doc_filenames = self.index.get(index_name, {}).get(index_value, [])
+        return [self.documents[filename] for filename in doc_filenames]
 
     def save_document(self, document: Document):
         """Saves a document to the document path."""
@@ -220,12 +257,16 @@ class DocumentationManager:
     
     def __getitem__(self, name: str):
         """Get document by name using dictionary-like access"""
+        if not isinstance(name, Path):
+            name = Path(name)
+        #ensure extension
+        if name.suffix != self.extension:
+            name = name.with_suffix(self.extension)
         return self.documents.get(name)
+    
     def __iter__(self):
         """Iterate over all documents."""
         return iter(self.documents.values())
-    def get_document(self, title):
-        return self.documents.get(title, "Document not found.")
 
-    def list_documents(self):
-        return list(self.documents.keys())
+    # def list_documents(self):
+    #     return list(self.documents.keys())
