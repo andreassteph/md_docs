@@ -1,0 +1,15 @@
+[project]
+name = "md-docs"
+version = "0.1.0"
+description = "Simple Manager for Documents saved in md format in a folder. Can include Meta Data as well."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.12.3",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]

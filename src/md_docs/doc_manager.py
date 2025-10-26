@@ -1,0 +1,231 @@
+from pathlib import Path
+import datetime
+from pydantic import BaseModel
+import yaml
+import inspect
+
+class DocMetaType(BaseModel):
+    """Metadata type for documentation files."""
+    name: str
+    title: str = ""
+    language:str = 'en'
+    changed_date: datetime.datetime = datetime.datetime.now()
+    created_date: datetime.datetime = datetime.datetime.now()
+
+
+class Document:    
+    def __init__(self, base_path: Path, name: str, meta: BaseModel = None, meta_type = DocMetaType, content: str = None):
+        self.name = name
+        self.path = base_path / f"{name}.md"
+        if not inspect.isclass(meta_type):
+            raise TypeError(f"meta_type must be a class, got {type(meta_type).__name__}")
+        self.meta_type = meta_type
+
+
+        self.meta = meta 
+        if not self.meta:
+            self.load_metadata()
+    
+        if not self.meta:
+            print(f"Metadata not found for {name}, initializing with default metadata.")
+            self.meta = self.meta_type(name=name)
+
+        self.meta.name = name
+        self._content = None  # Don't store content in memory by default
+        self._content_loaded = False  # Track if we've attempted to load content
+        
+        # Create parent directory if it doesn't exist
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Save the document if content is provided
+        if content is not None:
+            self._save_with_content(content)
+
+
+    def load(self):
+        """ Load content and metadata from file """
+        if not self.path.exists():
+            raise FileNotFoundError(f"Document {self.name} not found at {self.path}")
+        
+        with open(self.path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        # Parse frontmatter
+        if content.startswith('---'):
+            parts = content.split('---', 2)
+            if len(parts) >= 3:
+                metadata_yaml = parts[1]
+                self._content = parts[2].strip()
+                metadata = yaml.safe_load(metadata_yaml)
+                if metadata:
+                    self.meta = self.meta_type(**metadata)
+            else:
+                self._content = content
+        else:
+            self._content = content
+        
+        self._content_loaded = True
+    def load_metadata(self):
+        """ Load only metadata from file """
+        if not self.path.exists():
+            # File doesn't exist yet, no metadata to load
+            return
+        
+        with open(self.path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        # Parse frontmatter
+        if content.startswith('---'):
+            parts = content.split('---', 2)
+            if len(parts) >= 3:
+                metadata_yaml = parts[1]
+                metadata = yaml.safe_load(metadata_yaml)
+                if metadata:
+                    self.meta = self.meta_type(**metadata)
+        # No need to load content here
+    @property
+    def content(self):
+        """ Read content from file on the fly (lazy loading) """
+        if not self._content_loaded:
+            self.load()
+        return self._content
+    
+    @property
+    def title(self):
+        """Get title from metadata"""
+        return getattr(self.meta, 'title', self.name)
+
+    def _save_with_content(self, content: str):
+        """ Internal method to save with specific content """
+        self._content = content
+        self._content_loaded = True
+        self._write_to_file()
+
+    def save(self, content: str = None):
+        """ Save content to file 
+        Saves the document with a section that starts with:
+        ---
+        metadata in yaml format
+        ---
+        followed by the content
+        
+        If content is None and the file exists, only update the metadata
+        """
+        if content is not None:
+            self._content = content
+            self._content_loaded = True
+        elif not self._content_loaded:
+            # If we don't have content in memory and none was provided,
+            # try to load from file first
+            if self.path.exists():
+                self.load()
+        
+        self._write_to_file()
+    
+    def _write_to_file(self):
+        """ Write the current content and metadata to file """
+        # Convert metadata to dict
+        metadata_dict = self.meta.model_dump() if self.meta else {}
+        
+        # Convert datetime objects to strings
+        for key, value in metadata_dict.items():
+            if isinstance(value, datetime.datetime):
+                metadata_dict[key] = value.isoformat()
+        
+        # Create frontmatter
+        frontmatter = yaml.dump(metadata_dict, default_flow_style=False, sort_keys=False)
+        
+        # Combine frontmatter and content
+        full_content = f"---\n{frontmatter}---\n{self._content or ''}"
+        
+        # Write to file
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(full_content)
+
+
+
+class DocumentationManager:
+    def __init__(self, document_path: Path | str, meta_type=DocMetaType, language='en', add_index=[], extension='.md'):
+        """
+        Initializes the DocumentationManager with
+        document_path the base path for documents,
+        default_language of the documents,
+        metadata type, and index.
+        extension defaults to .md
+        """
+        self.documents = {}
+        self.document_path = Path(document_path) if isinstance(document_path, str) else document_path
+        self.language = language
+        self.add_index = add_index
+        self.index = {}
+        self.extension = extension
+
+        # check meta_data_type is a pydantic model
+        if not issubclass(meta_type, BaseModel):
+            raise ValueError("meta_data_type must be a subclass of pydantic.BaseModel")
+        self.meta_data_type = meta_type
+        self.load_documents()
+
+    def load_documents(self):
+        """Loads all documents from the document path."""
+        for file_path in self.document_path.glob(f"*{self.extension}"):
+            name = file_path.stem
+            doc = Document(self.document_path, name, meta_type=self.meta_data_type)
+            # Only load metadata, not content (lazy loading)
+            # doc.load() is not called here
+            self.documents[name] = doc
+        self.create_index()
+
+    def create_index(self):
+        """ each element in add_index is a key e.g. ["name", "author"]
+        for each an index is created mapping from value to list of document names"""
+        for key in self.add_index:
+            self.index[key] = {}
+            for name, doc in self.documents.items():
+                value = doc.meta.get(key)
+                if value:
+                    if value not in self.index[key]:
+                        self.index[key][value] = []
+                    self.index[key][value].append(name)
+
+    def update_index(self, document: Document):
+        """Update index for a single document."""
+        for key in self.add_index:
+            value = document.meta.get(key)
+            if value:
+                if value not in self.index[key]:
+                    self.index[key][value] = []
+                if document.name not in self.index[key][value]:
+                    self.index[key][value].append(document.name)
+
+    def add_document(self, name: str, meta: BaseModel | dict, content: str):
+        if isinstance(meta, dict):
+            # Add name to meta if not present
+            if 'name' not in meta:
+                meta['name'] = name
+            meta = self.meta_data_type(**meta)
+        if not isinstance(meta, self.meta_data_type):
+            raise ValueError("meta must be an instance of the specified meta_data_type")
+    
+        # Create document and save it
+        doc = Document(self.document_path, name, meta, content=content, meta_type=self.meta_data_type)
+        self.documents[name] = doc
+        self.update_index(doc)
+        return doc
+
+
+    def save_document(self, document: Document):
+        """Saves a document to the document path."""
+        document.save()
+    
+    def __getitem__(self, name: str):
+        """Get document by name using dictionary-like access"""
+        return self.documents.get(name)
+    def __iter__(self):
+        """Iterate over all documents."""
+        return iter(self.documents.values())
+    def get_document(self, title):
+        return self.documents.get(title, "Document not found.")
+
+    def list_documents(self):
+        return list(self.documents.keys())
